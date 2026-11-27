@@ -23,6 +23,7 @@ subprojects {
             if (android.namespace == null) {
                 android.namespace = group.toString()
             }
+            android.compileSdkVersion(34)
         }
     }
 }
