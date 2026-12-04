@@ -5,8 +5,28 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:vibration/vibration.dart';
 
-void main() {
+final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
+    FlutterLocalNotificationsPlugin();
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Bildirim sistemini başlat
+  const AndroidInitializationSettings initializationSettingsAndroid =
+      AndroidInitializationSettings('@mipmap/ic_launcher');
+  const InitializationSettings initializationSettings =
+      InitializationSettings(android: initializationSettingsAndroid);
+  await flutterLocalNotificationsPlugin.initialize(initializationSettings);
+
+  // Android 13+ bildirim izni iste
+  await flutterLocalNotificationsPlugin
+      .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>()
+      ?.requestNotificationsPermission();
+
   runApp(const MokitApp());
 }
 
@@ -14,7 +34,7 @@ class AppUser {
   final String name;
   final String email;
   final String password;
-  final String role; // 'admin' or 'teacher'
+  final String role;
 
   AppUser({
     required this.name,
@@ -636,7 +656,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 }
 
 // ============================================================================
-// 3. LECTURER / TEACHER MONITOR UI (ESP32 BUILT-IN BLUETOOTH + KY-037/038)
+// 3. LECTURER / TEACHER MONITOR UI (ESP32 BLUETOOTH + VIBRATION + NOTIFICATION)
 // ============================================================================
 class ClassroomMonitorScreen extends StatefulWidget {
   final AppUser teacher;
@@ -647,20 +667,20 @@ class ClassroomMonitorScreen extends StatefulWidget {
 }
 
 class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
-  // Session State
+  // Oturum Durumu
   bool _isSessionActive = false;
   int _selectedDurationMinutes = 40;
   int _remainingSeconds = 0;
   Timer? _sessionTimer;
 
-  // ESP32 Built-in Bluetooth Serial State
+  // ESP32 Bluetooth Serial Durumu
   BluetoothConnection? _btConnection;
   bool _isConnecting = false;
   bool _isHardwareConnected = false;
-  String _connectedDeviceName = "MOKIT_ESP32";
+  String _connectedDeviceName = "MOKIT_Sensor";
   String _serialBuffer = "";
 
-  // Sensor Threshold & Log State
+  // Eşik ve Log Durumu
   double _noiseThresholdDb = 70.0;
   int _spikeCount = 0;
   String _lastAlertTime = "No spikes recorded";
@@ -701,18 +721,20 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
         setState(() {
           _btConnection = connection;
           _isHardwareConnected = true;
-          _connectedDeviceName = targetDevice!.name ?? "MOKIT_ESP32";
+          _connectedDeviceName = targetDevice!.name ?? "MOKIT_Sensor";
         });
 
         _sendThresholdToEsp32(_noiseThresholdDb.toInt());
 
         connection.input?.listen((Uint8List data) {
-          _serialBuffer += ascii.decode(data);
+          _serialBuffer += utf8.decode(data, allowMalformed: true);
           while (_serialBuffer.contains('\n')) {
             final lineEnd = _serialBuffer.indexOf('\n');
             final packet = _serialBuffer.substring(0, lineEnd).trim();
             _serialBuffer = _serialBuffer.substring(lineEnd + 1);
-            _handleIncomingPacket(packet);
+            if (packet.isNotEmpty) {
+              _handleIncomingPacket(packet);
+            }
           }
         }).onDone(() {
           if (mounted) {
@@ -724,7 +746,7 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
         });
       }
     } catch (_) {
-      // Keeps UI functional in offline/demo mode if ESP32 isn't paired yet
+      // Çevrimdışı/demo modunda çalışmaya devam eder
     } finally {
       if (mounted) {
         setState(() => _isConnecting = false);
@@ -732,9 +754,24 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
     }
   }
 
+  // ESP32'den gelen her türlü eşik aşımı paketini yakalar ("SPIKE:74", "74", "ALERT" vb.)
   void _handleIncomingPacket(String packet) {
-    if (packet.startsWith("SPIKE:")) {
-      final dbVal = double.tryParse(packet.substring(6)) ?? _noiseThresholdDb;
+    final upper = packet.toUpperCase();
+    double? dbVal;
+
+    if (upper.startsWith("SPIKE:")) {
+      dbVal = double.tryParse(upper.substring(6).trim());
+    } else if (upper.contains("ALERT") || upper.contains("HIGH") || upper.contains("SES")) {
+      dbVal = _noiseThresholdDb;
+    } else {
+      // Doğrudan sayı geldiyse (ör: "75" veya "74.5")
+      final numeric = double.tryParse(upper.replaceAll(RegExp(r'[^0-9.]'), ''));
+      if (numeric != null && numeric >= _noiseThresholdDb) {
+        dbVal = numeric;
+      }
+    }
+
+    if (dbVal != null) {
       _onNoiseSpikeDetected(dbVal);
     }
   }
@@ -788,12 +825,39 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
     }
   }
 
+  // Ses sınırı aşıldığında TELEFONU TİTRETİR ve SESSİZ BİLDİRİM GÖNDERİR
   Future<void> _onNoiseSpikeDetected(double measuredDb) async {
     if (!_isSessionActive) return;
 
-    await HapticFeedback.heavyImpact();
-    await Future.delayed(const Duration(milliseconds: 180));
-    await HapticFeedback.heavyImpact();
+    // 1. Güçlü donanım titreşimi (Çift darbe: 350ms titre, 150ms dur, 350ms titre)
+    final hasVibrator = await Vibration.hasVibrator() ?? false;
+    if (hasVibrator) {
+      Vibration.vibrate(pattern: [0, 350, 150, 350]);
+    } else {
+      await HapticFeedback.heavyImpact();
+    }
+
+    // 2. Üst bildirim çubuğuna SESSİZ sistem bildirimi düşür
+    const AndroidNotificationDetails androidDetails =
+        AndroidNotificationDetails(
+      'mokit_silent_alerts',
+      'MOKİT Sessiz Gürültü Uyarıları',
+      channelDescription: 'Sınıf gürültü eşiği aşıldığında öğretmeni titreşimle uyarır',
+      importance: Importance.high,
+      priority: Priority.high,
+      playSound: false, // Sınıftaki öğrencileri rahatsız etmemek için SESSİZ
+      enableVibration: true,
+    );
+
+    const NotificationDetails notificationDetails =
+        NotificationDetails(android: androidDetails);
+
+    await flutterLocalNotificationsPlugin.show(
+      DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      'MOKİT Ses Eşiği Aşıldı (${measuredDb.toStringAsFixed(0)} dBA)',
+      'Sınıf gürültü seviyesi belirlenen sınırın üzerine çıktı.',
+      notificationDetails,
+    );
 
     final now = TimeOfDay.now();
     final formattedTime =
@@ -1293,11 +1357,13 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          _lastAlertTime,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: Colors.grey.shade600,
+                        Expanded(
+                          child: Text(
+                            _lastAlertTime,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.grey.shade600,
+                            ),
                           ),
                         ),
                         Text(
@@ -1314,13 +1380,13 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
                 ),
               ),
               const Spacer(),
-              if (_isSessionActive && !_isHardwareConnected)
+              if (_isSessionActive)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: TextButton.icon(
                     onPressed: () => _onNoiseSpikeDetected(74.0),
-                    icon: const Icon(Icons.graphic_eq, size: 18),
-                    label: const Text("Simulate Spike (Offline Demo Mode)"),
+                    icon: const Icon(Icons.vibration, size: 18),
+                    label: const Text("Test Titreşim & Bildirim (74 dBA)"),
                     style: TextButton.styleFrom(
                       foregroundColor: const Color(0xFF0288D1),
                     ),
