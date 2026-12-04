@@ -14,14 +14,12 @@ final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Bildirim sistemini başlat
   const AndroidInitializationSettings initializationSettingsAndroid =
       AndroidInitializationSettings('@mipmap/ic_launcher');
   const InitializationSettings initializationSettings =
       InitializationSettings(android: initializationSettingsAndroid);
   await flutterLocalNotificationsPlugin.initialize(initializationSettings);
 
-  // Android 13+ bildirim izni iste
   await flutterLocalNotificationsPlugin
       .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>()
@@ -667,20 +665,20 @@ class ClassroomMonitorScreen extends StatefulWidget {
 }
 
 class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
-  // Oturum Durumu
+  // Session State
   bool _isSessionActive = false;
   int _selectedDurationMinutes = 40;
   int _remainingSeconds = 0;
   Timer? _sessionTimer;
 
-  // ESP32 Bluetooth Serial Durumu
+  // ESP32 Bluetooth Serial State
   BluetoothConnection? _btConnection;
   bool _isConnecting = false;
   bool _isHardwareConnected = false;
   String _connectedDeviceName = "MOKIT_Sensor";
   String _serialBuffer = "";
 
-  // Eşik ve Log Durumu
+  // Threshold & Log State
   double _noiseThresholdDb = 70.0;
   int _spikeCount = 0;
   String _lastAlertTime = "No spikes recorded";
@@ -746,7 +744,7 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
         });
       }
     } catch (_) {
-      // Çevrimdışı/demo modunda çalışmaya devam eder
+      // Remains functional in offline/demo mode if ESP32 isn't paired yet
     } finally {
       if (mounted) {
         setState(() => _isConnecting = false);
@@ -754,18 +752,19 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
     }
   }
 
-  // ESP32'den gelen her türlü eşik aşımı paketini yakalar ("SPIKE:74", "74", "ALERT" vb.)
   void _handleIncomingPacket(String packet) {
     final upper = packet.toUpperCase();
     double? dbVal;
 
     if (upper.startsWith("SPIKE:")) {
       dbVal = double.tryParse(upper.substring(6).trim());
-    } else if (upper.contains("ALERT") || upper.contains("HIGH") || upper.contains("SES")) {
+    } else if (upper.contains("ALERT") ||
+        upper.contains("HIGH") ||
+        upper.contains("SES")) {
       dbVal = _noiseThresholdDb;
     } else {
-      // Doğrudan sayı geldiyse (ör: "75" veya "74.5")
-      final numeric = double.tryParse(upper.replaceAll(RegExp(r'[^0-9.]'), ''));
+      final numeric =
+          double.tryParse(upper.replaceAll(RegExp(r'[^0-9.]'), ''));
       if (numeric != null && numeric >= _noiseThresholdDb) {
         dbVal = numeric;
       }
@@ -825,11 +824,9 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
     }
   }
 
-  // Ses sınırı aşıldığında TELEFONU TİTRETİR ve SESSİZ BİLDİRİM GÖNDERİR
   Future<void> _onNoiseSpikeDetected(double measuredDb) async {
     if (!_isSessionActive) return;
 
-    // 1. Güçlü donanım titreşimi (Çift darbe: 350ms titre, 150ms dur, 350ms titre)
     final hasVibrator = await Vibration.hasVibrator() ?? false;
     if (hasVibrator) {
       Vibration.vibrate(pattern: [0, 350, 150, 350]);
@@ -837,15 +834,15 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
       await HapticFeedback.heavyImpact();
     }
 
-    // 2. Üst bildirim çubuğuna SESSİZ sistem bildirimi düşür
     const AndroidNotificationDetails androidDetails =
         AndroidNotificationDetails(
       'mokit_silent_alerts',
       'MOKİT Sessiz Gürültü Uyarıları',
-      channelDescription: 'Sınıf gürültü eşiği aşıldığında öğretmeni titreşimle uyarır',
+      channelDescription:
+          'Sınıf gürültü eşiği aşıldığında öğretmeni titreşimle uyarır',
       importance: Importance.high,
       priority: Priority.high,
-      playSound: false, // Sınıftaki öğrencileri rahatsız etmemek için SESSİZ
+      playSound: false,
       enableVibration: true,
     );
 
