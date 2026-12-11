@@ -837,9 +837,9 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
     const AndroidNotificationDetails androidDetails =
         AndroidNotificationDetails(
       'mokit_silent_alerts',
-      'MOKİT Sessiz Gürültü Uyarıları',
+      'MOKİT Silent Noise Alerts',
       channelDescription:
-          'Sınıf gürültü eşiği aşıldığında öğretmeni titreşimle uyarır',
+          'Silently vibrates and alerts the teacher when classroom noise exceeds the threshold',
       importance: Importance.high,
       priority: Priority.high,
       playSound: false,
@@ -851,8 +851,8 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
 
     await flutterLocalNotificationsPlugin.show(
       DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      'MOKİT Ses Eşiği Aşıldı (${measuredDb.toStringAsFixed(0)} dBA)',
-      'Sınıf gürültü seviyesi belirlenen sınırın üzerine çıktı.',
+      'MOKİT Noise Threshold Exceeded (${measuredDb.toStringAsFixed(0)} dBA)',
+      'Classroom noise level rose above your configured limit.',
       notificationDetails,
     );
 
@@ -1383,7 +1383,7 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
                   child: TextButton.icon(
                     onPressed: () => _onNoiseSpikeDetected(74.0),
                     icon: const Icon(Icons.vibration, size: 18),
-                    label: const Text("Test Titreşim & Bildirim (74 dBA)"),
+                    label: const Text("Test Vibration & Notification (74 dBA)"),
                     style: TextButton.styleFrom(
                       foregroundColor: const Color(0xFF0288D1),
                     ),
