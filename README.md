@@ -15,7 +15,7 @@ Sudden acoustic spikes in classrooms ($>70\text{ dBA}$) can trigger acute sensor
 
 **MOKİT** solves this with a closed, **zero-classroom-stimulus feedback loop**:
 1. A standalone, battery-powered sensor unit (`MOKIT_Sensor`) monitors classroom noise peaks locally.
-2. When a sustained noise spike exceeds the teacher's configured threshold ($60\text{--}85\text{ dBA}$), it transmits a packet over **Bluetooth Classic (SPP)** to the teacher's mobile phone.
+2. When a sustained noise spike exceeds the teacher's configured threshold ($60\text{--}85\text{ dBA}$), it transmits a trigger packet over **Bluetooth Classic (SPP)** to the teacher's mobile phone.
 3. The **MOKİT Flutter App** alerts **only the teacher** via a discreet **double-pulse hardware vibration** (`[0, 350, 150, 350] ms`) and a **soundless Android push notification**, enabling calm intervention without startling students.
 
 ---
