@@ -105,7 +105,7 @@ Use the **Admin Login** or **Teacher Login** quick-fill chips on the sign-in scr
 * **Architecture — Yaren Öztürk & Serkan Keçeli:** Custom 3D-printed protective enclosure (`147 × 71 × 35 mm`), acoustic aperture (`Ø14` mic grille), snap-fit battery hatch, and classroom spatial placement.
 * **Psychology — Tuana Şahin:** Sensory-overload literature review, 4-item Sensory Safety Checklist, calm matte-white color selection, and vibration/cooldown evaluation.
 
-**Instructors:** Ramazan Ünlü, Mehmet Eren Nalcı  
+**Instructors:** Ramazan Ünlü, Mehmet Eren Nalici  
 **UN SDG Alignment:** SDG 3 (Target 3.4) • SDG 4 (Targets 4.5, 4.a) • SDG 10 (Target 10.2)
 
 ---
