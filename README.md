@@ -100,8 +100,16 @@ Use the **Admin Login** or **Teacher Login** quick-fill chips on the sign-in scr
 
 ## 7. Multidisciplinary Team & UN SDGs
 
-* **Computer Engineering — Ahsen Durmaz:** Flutter mobile application (Admin/Teacher UI), two-way Bluetooth Serial (SPP) communication, hardware vibration & silent push notification engine, and room-scale threshold tuning.
-* **Electrical & Electronics Engineering — Muhammet Özdemir:** `ESP32 + SY-M213` acoustic sensor circuit, 4.5V (`3×AA`) power integration, and embedded firmware (`220 ms` gap bridging, `1.5 s` cooldown, `70–98` spike scale).
+* **Computer Engineering — Ahsen Durmaz: End-to-end Android/Flutter software development (mokit_app), featuring:
+
+  * **Role-Based UI & Session Control:** Admin portal for lecturer registration and credential distribution, plus a Teacher Dashboard with preset (30/40/50 min) and custom countdown timers that gate alerts strictly to active class hours.
+
+  * **Two-Way Bluetooth Serial (SPP):** Automated pairing and buffered UTF-8 stream handling via flutter_bluetooth_serial to parse incoming spike packets (TRIGGER: / SPIKE:) and push real-time sensitivity updates (TH:<60-85>\n) to the ESP32.
+
+  * **Silent Alert Pipeline & Android Compatibility:** Combined direct motor control (vibration double-pulse pattern [0, 350, 150, 350] ms) with high-priority, soundless notifications (flutter_local_notifications), configuring Android 12+ Bluetooth/notification runtime permissions and Gradle core library desugaring for production APK release.
+
+  * **Localization & Field Validation** Standardized all UI strings and alert banners into English and verified alert reliability, background delivery, and threshold tuning (60–85 dBA) across live room tests.
+* **Electrical & Electronics Engineering — Muhammet Özdemir:** Built the breadboard-free `ESP32 + SY-M213` acoustic sensor circuit with 4.5V (`3×AA`) power integration, and embedded firmware (MOKIT_Sensor SPP, `220 ms` gap bridging, `1.5 s` cooldown, `70–98` spike scale). Completed end-to-end sonud sensor calibration compatible with both battery and PC power, along with all hardware, Bluetooth, and mobile app trigger test runs.
 * **Architecture — Yaren Öztürk & Serkan Keçeli:** Custom 3D-printed protective enclosure (`147 × 71 × 35 mm`), acoustic aperture (`Ø14` mic grille), snap-fit battery hatch, and classroom spatial placement.
 * **Psychology — Tuana Şahin:** Sensory-overload literature review, 4-item Sensory Safety Checklist, calm matte-white color selection, and vibration/cooldown evaluation.
 
