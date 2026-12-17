@@ -100,7 +100,7 @@ Use the **Admin Login** or **Teacher Login** quick-fill chips on the sign-in scr
 
 ## 7. Multidisciplinary Team & UN SDGs
 
-* **Computer Engineering — Ahsen Durmaz: End-to-end Android/Flutter software development (mokit_app), featuring:
+* **Computer Engineering — Ahsen Durmaz:** End-to-end Android/Flutter software development (mokit_app), featuring:
 
   * **Role-Based UI & Session Control:** Admin portal for lecturer registration and credential distribution, plus a Teacher Dashboard with preset (30/40/50 min) and custom countdown timers that gate alerts strictly to active class hours.
 
