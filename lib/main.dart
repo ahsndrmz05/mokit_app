@@ -2,74 +2,276 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:vibration/vibration.dart';
 
-final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
-    FlutterLocalNotificationsPlugin();
+// ---------------------------------------------------------------------------
+// 1. DATA MODELS & SHARED IN-MEMORY STORE
+// ---------------------------------------------------------------------------
 
-Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+class TeacherAccount {
+  String id;
+  String name;
+  String email;
+  String password;
+  String classSection; // e.g., "3-A", "4-A"
+  int spikesHandled;
+  int escalationsSent;
+  DateTime? lastSpikeAt;
 
-  const AndroidInitializationSettings initializationSettingsAndroid =
-      AndroidInitializationSettings('@mipmap/ic_launcher');
-  const InitializationSettings initializationSettings =
-      InitializationSettings(android: initializationSettingsAndroid);
-  await flutterLocalNotificationsPlugin.initialize(initializationSettings);
-
-  await flutterLocalNotificationsPlugin
-      .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>()
-      ?.requestNotificationsPermission();
-
-  runApp(const MokitApp());
-}
-
-class AppUser {
-  final String name;
-  final String email;
-  final String password;
-  final String role;
-
-  AppUser({
+  TeacherAccount({
+    required this.id,
     required this.name,
     required this.email,
     required this.password,
-    required this.role,
+    required this.classSection,
+    this.spikesHandled = 0,
+    this.escalationsSent = 0,
+    this.lastSpikeAt,
   });
 }
 
-class AuthRepository {
-  static final List<AppUser> users = [
-    AppUser(
-      name: 'School Administrator',
-      email: 'admin@gmail.com',
-      password: 'admin123',
-      role: 'admin',
-    ),
-    AppUser(
+class PrincipalAlert {
+  final String id;
+  final String teacherName;
+  final String classSection;
+  final String message;
+  final int peakDba;
+  final DateTime timestamp;
+  bool resolved;
+
+  PrincipalAlert({
+    required this.id,
+    required this.teacherName,
+    required this.classSection,
+    required this.message,
+    required this.peakDba,
+    required this.timestamp,
+    this.resolved = false,
+  });
+}
+
+/// Shared state connecting Teacher Sessions and the Admin (Principal) Portal.
+class MokitStore extends ChangeNotifier {
+  MokitStore._();
+  static final MokitStore instance = MokitStore._();
+
+  final List<TeacherAccount> teachers = [
+    TeacherAccount(
+      id: 't1',
       name: 'Ayşe Yılmaz',
       email: 'teacher@gmail.com',
       password: '123456',
-      role: 'teacher',
+      classSection: '4-A',
+      spikesHandled: 4,
+      escalationsSent: 0,
+      lastSpikeAt: DateTime.now().subtract(const Duration(hours: 2)),
+    ),
+    TeacherAccount(
+      id: 't2',
+      name: 'Ahsen Durmaz',
+      email: 'ahsen@gmail.com',
+      password: 'NE392G',
+      classSection: '3-A',
+      spikesHandled: 2,
+      escalationsSent: 0,
+      lastSpikeAt: DateTime.now().subtract(const Duration(days: 1)),
     ),
   ];
 
-  static AppUser? authenticate(String email, String password) {
-    try {
-      return users.firstWhere(
-        (u) =>
-            u.email.toLowerCase() == email.trim().toLowerCase() &&
-            u.password == password.trim(),
-      );
-    } catch (_) {
-      return null;
+  final List<PrincipalAlert> principalAlerts = [];
+
+  TeacherAccount? findByEmail(String email) {
+    final normalized = email.trim().toLowerCase();
+    for (final t in teachers) {
+      if (t.email.toLowerCase() == normalized) return t;
     }
+    return null;
   }
+
+  void addTeacher({
+    required String name,
+    required String email,
+    required String password,
+    required String classSection,
+  }) {
+    teachers.add(
+      TeacherAccount(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        password: password.trim(),
+        classSection: classSection.trim().toUpperCase(),
+      ),
+    );
+    notifyListeners();
+  }
+
+  void updateTeacher({
+    required String id,
+    required String name,
+    required String email,
+    required String password,
+    required String classSection,
+  }) {
+    final index = teachers.indexWhere((t) => t.id == id);
+    if (index == -1) return;
+    teachers[index]
+      ..name = name.trim()
+      ..email = email.trim().toLowerCase()
+      ..password = password.trim()
+      ..classSection = classSection.trim().toUpperCase();
+    notifyListeners();
+  }
+
+  void updateClassSection(String id, String newSection) {
+    final index = teachers.indexWhere((t) => t.id == id);
+    if (index == -1) return;
+    teachers[index].classSection = newSection.trim().toUpperCase();
+    notifyListeners();
+  }
+
+  void deleteTeacher(String id) {
+    teachers.removeWhere((t) => t.id == id);
+    notifyListeners();
+  }
+
+  void recordSpike(String teacherId) {
+    final index = teachers.indexWhere((t) => t.id == teacherId);
+    if (index == -1) return;
+    teachers[index]
+      ..spikesHandled += 1
+      ..lastSpikeAt = DateTime.now();
+    notifyListeners();
+  }
+
+  PrincipalAlert sendPrincipalAlert({
+    required TeacherAccount teacher,
+    required int peakDba,
+  }) {
+    final msg =
+        'There is a sound spike for sensitive children, immediately take the children out of the ${teacher.classSection} class';
+    final alert = PrincipalAlert(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      teacherName: teacher.name,
+      classSection: teacher.classSection,
+      message: msg,
+      peakDba: peakDba,
+      timestamp: DateTime.now(),
+    );
+    principalAlerts.insert(0, alert);
+    teacher.escalationsSent += 1;
+    notifyListeners();
+    return alert;
+  }
+
+  void toggleAlertResolved(String alertId) {
+    final index = principalAlerts.indexWhere((a) => a.id == alertId);
+    if (index == -1) return;
+    principalAlerts[index].resolved = !principalAlerts[index].resolved;
+    notifyListeners();
+  }
+
+  int get totalSpikesHandled =>
+      teachers.fold(0, (sum, t) => sum + t.spikesHandled);
+
+  int get totalEscalations =>
+      teachers.fold(0, (sum, t) => sum + t.escalationsSent);
+
+  int get unresolvedAlertCount =>
+      principalAlerts.where((a) => !a.resolved).length;
 }
+
+// ---------------------------------------------------------------------------
+// 2. NOTIFICATION & HAPTIC SERVICE
+// ---------------------------------------------------------------------------
+
+final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
+    FlutterLocalNotificationsPlugin();
+
+Future<void> initNotifications() async {
+  const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
+  const initSettings = InitializationSettings(android: androidSettings);
+  await flutterLocalNotificationsPlugin.initialize(initSettings);
+
+  final androidPlugin = flutterLocalNotificationsPlugin
+      .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+  await androidPlugin?.requestNotificationsPermission();
+}
+
+Future<void> triggerTeacherSilentSpikeNotification(int dba) async {
+  final hasVibrator = await Vibration.hasVibrator() ?? false;
+  if (hasVibrator) {
+    Vibration.vibrate(pattern: [0, 350, 150, 350]);
+  }
+
+  const androidDetails = AndroidNotificationDetails(
+    'mokit_silent_channel',
+    'MOKİT Silent Classroom Alerts',
+    channelDescription: 'Soundless teacher alerts when noise exceeds threshold',
+    importance: Importance.max,
+    priority: Priority.high,
+    playSound: false,
+    enableVibration: true,
+  );
+
+  await flutterLocalNotificationsPlugin.show(
+    1001,
+    'MOKİT Noise Threshold Exceeded ($dba dBA)',
+    'Classroom noise level rose above your configured limit.',
+    const NotificationDetails(android: androidDetails),
+  );
+}
+
+Future<void> triggerPrincipalEscalationNotification(
+  String classSection,
+  String message,
+) async {
+  final hasVibrator = await Vibration.hasVibrator() ?? false;
+  if (hasVibrator) {
+    // Urgent triple-pulse vibration for principal escalation
+    Vibration.vibrate(pattern: [0, 400, 120, 400, 120, 400]);
+  }
+
+  const androidDetails = AndroidNotificationDetails(
+    'mokit_principal_channel',
+    'MOKİT Principal Assistance Alerts',
+    channelDescription:
+        'Urgent notifications requesting the principal to assist a classroom',
+    importance: Importance.max,
+    priority: Priority.max,
+    playSound: true,
+    enableVibration: true,
+    styleInformation: BigTextStyleInformation(''),
+  );
+
+  await flutterLocalNotificationsPlugin.show(
+    2001 + DateTime.now().millisecondsSinceEpoch % 1000,
+    'URGENT: Class $classSection Needs Assistance',
+    message,
+    const NotificationDetails(android: androidDetails),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3. APP ENTRY POINT & THEME
+// ---------------------------------------------------------------------------
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await initNotifications();
+  runApp(const MokitApp());
+}
+
+const Color kTeal = Color(0xFF00897B);
+const Color kSkyBlue = Color(0xFF0288D1);
+const Color kBgColor = Color(0xFFF4F9F9);
+const Color kDanger = Color(0xFFD32F2F);
 
 class MokitApp extends StatelessWidget {
   const MokitApp({super.key});
@@ -77,27 +279,38 @@ class MokitApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'MOKİT Classroom Monitor',
+      title: 'MOKİT Classroom',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        brightness: Brightness.light,
-        scaffoldBackgroundColor: const Color(0xFFF4F9F9),
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF00897B),
-          primary: const Color(0xFF00897B),
-          secondary: const Color(0xFF0288D1),
-          surface: Colors.white,
+          seedColor: kTeal,
+          primary: kTeal,
+          secondary: kSkyBlue,
         ),
+        scaffoldBackgroundColor: kBgColor,
       ),
       home: const LoginScreen(),
     );
   }
 }
 
-// ============================================================================
-// 1. LOGIN & AUTHENTICATION SCREEN
-// ============================================================================
+String _formatTime(DateTime dt) {
+  final h = dt.hour.toString().padLeft(2, '0');
+  final m = dt.minute.toString().padLeft(2, '0');
+  return '$h:$m';
+}
+
+String _generatePassword({int length = 6}) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  final rng = Random.secure();
+  return List.generate(length, (_) => chars[rng.nextInt(chars.length)]).join();
+}
+
+// ---------------------------------------------------------------------------
+// 4. LOGIN SCREEN
+// ---------------------------------------------------------------------------
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -108,45 +321,57 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  bool _obscurePassword = true;
-  String? _errorMessage;
+  String? _error;
 
-  void _handleLogin() {
-    final user = AuthRepository.authenticate(
-      _emailController.text,
-      _passwordController.text,
-    );
+  void _fillAdmin() {
+    _emailController.text = 'admin@gmail.com';
+    _passwordController.text = 'admin123';
+    setState(() => _error = null);
+  }
 
-    if (user == null) {
-      setState(() {
-        _errorMessage = "Invalid Gmail address or password.";
-      });
+  void _fillTeacher() {
+    final store = MokitStore.instance;
+    if (store.teachers.isNotEmpty) {
+      _emailController.text = store.teachers.first.email;
+      _passwordController.text = store.teachers.first.password;
+    } else {
+      _emailController.text = 'teacher@gmail.com';
+      _passwordController.text = '123456';
+    }
+    setState(() => _error = null);
+  }
+
+  void _signIn() {
+    final email = _emailController.text.trim().toLowerCase();
+    final pass = _passwordController.text.trim();
+
+    if (email == 'admin@gmail.com' && pass == 'admin123') {
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const AdminPortalScreen()),
+      );
       return;
     }
 
-    setState(() => _errorMessage = null);
-
-    if (user.role == 'admin') {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => AdminDashboardScreen(admin: user)),
-      );
-    } else {
+    final teacher = MokitStore.instance.findByEmail(email);
+    if (teacher != null && teacher.password == pass) {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-          builder: (_) => ClassroomMonitorScreen(teacher: user),
+          builder: (_) => TeacherDashboardScreen(teacherId: teacher.id),
         ),
       );
+      return;
     }
+
+    setState(() => _error = 'Invalid email or password.');
   }
 
-  void _fillDemoCredentials(String email, String pass) {
-    setState(() {
-      _emailController.text = email;
-      _passwordController.text = pass;
-      _errorMessage = null;
-    });
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
   }
 
   @override
@@ -158,170 +383,120 @@ class _LoginScreenState extends State<LoginScreen> {
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(18),
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFE0F2F1),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.graphic_eq_rounded,
-                      size: 44,
-                      color: Color(0xFF00897B),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    "MOKİT Classroom",
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF1A3A3A),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    "Sensory-Safe Classroom Acoustic Monitor",
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
-                  ),
-                  const SizedBox(height: 28),
-                  Container(
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(28),
-                      boxShadow: [
-                        BoxShadow(
-                          color: const Color(0xFF00897B).withOpacity(0.08),
-                          blurRadius: 20,
-                          offset: const Offset(0, 8),
+              child: Card(
+                elevation: 2,
+                color: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 68,
+                        height: 68,
+                        decoration: BoxDecoration(
+                          color: kTeal.withValues(alpha: 0.12),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.graphic_eq_rounded,
+                          color: kTeal,
+                          size: 36,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text(
+                        'MOKİT Classroom',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black87,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Sensory-Safe Acoustic Monitor',
+                        style: TextStyle(fontSize: 13, color: Colors.black54),
+                      ),
+                      const SizedBox(height: 24),
+                      TextField(
+                        controller: _emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: InputDecoration(
+                          labelText: 'Email Address',
+                          prefixIcon: const Icon(Icons.email_outlined),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: _passwordController,
+                        obscureText: true,
+                        decoration: InputDecoration(
+                          labelText: 'Password',
+                          prefixIcon: const Icon(Icons.lock_outline),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                      if (_error != null) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          _error!,
+                          style: const TextStyle(color: kDanger, fontSize: 13),
                         ),
                       ],
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        TextField(
-                          controller: _emailController,
-                          keyboardType: TextInputType.emailAddress,
-                          decoration: InputDecoration(
-                            labelText: "Gmail Address",
-                            hintText: "name@gmail.com",
-                            prefixIcon: const Icon(Icons.email_outlined,
-                                color: Color(0xFF00897B)),
-                            filled: true,
-                            fillColor: const Color(0xFFF4F9F9),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(18),
-                              borderSide: BorderSide.none,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: _passwordController,
-                          obscureText: _obscurePassword,
-                          decoration: InputDecoration(
-                            labelText: "Password",
-                            prefixIcon: const Icon(Icons.lock_outline,
-                                color: Color(0xFF00897B)),
-                            suffixIcon: IconButton(
-                              icon: Icon(
-                                _obscurePassword
-                                    ? Icons.visibility_off_outlined
-                                    : Icons.visibility_outlined,
-                                color: Colors.grey,
-                              ),
-                              onPressed: () => setState(
-                                  () => _obscurePassword = !_obscurePassword),
-                            ),
-                            filled: true,
-                            fillColor: const Color(0xFFF4F9F9),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(18),
-                              borderSide: BorderSide.none,
-                            ),
-                          ),
-                        ),
-                        if (_errorMessage != null) ...[
-                          const SizedBox(height: 12),
-                          Text(
-                            _errorMessage!,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: Colors.redAccent,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 22),
-                        ElevatedButton(
-                          onPressed: _handleLogin,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF00897B),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 16),
+                      const SizedBox(height: 18),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: FilledButton(
+                          onPressed: _signIn,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: kTeal,
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(18),
+                              borderRadius: BorderRadius.circular(14),
                             ),
                           ),
                           child: const Text(
-                            "Sign In",
+                            'Sign In',
                             style: TextStyle(
                               fontSize: 16,
-                              fontWeight: FontWeight.bold,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    "Quick Demo Login:",
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      ActionChip(
-                        label: const Text("Admin Login"),
-                        backgroundColor: const Color(0xFFE1F5FE),
-                        labelStyle: const TextStyle(
-                          color: Color(0xFF0288D1),
-                          fontWeight: FontWeight.w600,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        onPressed: () =>
-                            _fillDemoCredentials('admin@gmail.com', 'admin123'),
                       ),
-                      const SizedBox(width: 10),
-                      ActionChip(
-                        label: const Text("Teacher Login"),
-                        backgroundColor: const Color(0xFFE0F2F1),
-                        labelStyle: const TextStyle(
-                          color: Color(0xFF00695C),
-                          fontWeight: FontWeight.w600,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        onPressed: () =>
-                            _fillDemoCredentials('teacher@gmail.com', '123456'),
+                      const SizedBox(height: 20),
+                      const Text(
+                        'Quick Demo Login',
+                        style: TextStyle(fontSize: 12, color: Colors.black54),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 10,
+                        children: [
+                          ActionChip(
+                            label: const Text('Admin Login'),
+                            avatar: const Icon(Icons.admin_panel_settings, size: 18),
+                            onPressed: _fillAdmin,
+                          ),
+                          ActionChip(
+                            label: const Text('Teacher Login'),
+                            avatar: const Icon(Icons.school, size: 18),
+                            onPressed: _fillTeacher,
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -331,362 +506,643 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-// ============================================================================
-// 2. ADMIN DASHBOARD
-// ============================================================================
-class AdminDashboardScreen extends StatefulWidget {
-  final AppUser admin;
-  const AdminDashboardScreen({super.key, required this.admin});
+// ---------------------------------------------------------------------------
+// 5. ADMIN (PRINCIPAL) PORTAL — CRUD, CLASS SECTION, ALERTS & STATS TABLE
+// ---------------------------------------------------------------------------
+
+class AdminPortalScreen extends StatefulWidget {
+  const AdminPortalScreen({super.key});
 
   @override
-  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
+  State<AdminPortalScreen> createState() => _AdminPortalScreenState();
 }
 
-class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
-  final _nameController = TextEditingController();
-  final _emailController = TextEditingController();
-  final _passwordController = TextEditingController();
-
-  void _generateRandomPassword() {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    final rnd = Random();
-    final pass =
-        List.generate(6, (_) => chars[rnd.nextInt(chars.length)]).join();
-    setState(() {
-      _passwordController.text = pass;
-    });
-  }
-
-  void _registerLecturer() {
-    final name = _nameController.text.trim();
-    final email = _emailController.text.trim().toLowerCase();
-    final password = _passwordController.text.trim();
-
-    if (name.isEmpty || !email.endsWith('@gmail.com') || password.length < 4) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text(
-              "Please enter a name, a valid @gmail.com address, and a password (min 4 chars)."),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        ),
-      );
-      return;
-    }
-
-    final exists =
-        AuthRepository.users.any((u) => u.email.toLowerCase() == email);
-    if (exists) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text("This Gmail account is already registered."),
-          backgroundColor: Colors.orange,
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        ),
-      );
-      return;
-    }
-
-    setState(() {
-      AuthRepository.users.add(
-        AppUser(name: name, email: email, password: password, role: 'teacher'),
-      );
-      _nameController.clear();
-      _emailController.clear();
-      _passwordController.clear();
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text("Account created & password assigned for $email"),
-        backgroundColor: const Color(0xFF00897B),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      ),
-    );
-  }
-
-  void _copyCredentials(AppUser user) {
-    final text =
-        "MOKİT Classroom Login\nEmail: ${user.email}\nPassword: ${user.password}";
-    Clipboard.setData(ClipboardData(text: text));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text("Copied credentials for ${user.name} to clipboard!"),
-        backgroundColor: const Color(0xFF0288D1),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      ),
-    );
-  }
+class _AdminPortalScreenState extends State<AdminPortalScreen> {
+  final _nameCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
+  final _passCtrl = TextEditingController(text: _generatePassword());
+  final _classCtrl = TextEditingController();
 
   @override
-  Widget build(BuildContext context) {
-    final teachers =
-        AuthRepository.users.where((u) => u.role == 'teacher').toList();
+  void dispose() {
+    _nameCtrl.dispose();
+    _emailCtrl.dispose();
+    _passCtrl.dispose();
+    _classCtrl.dispose();
+    super.dispose();
+  }
 
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        title: const Text(
-          "Admin Portal",
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF1A3A3A),
-          ),
+  void _registerTeacher() {
+    final name = _nameCtrl.text.trim();
+    final email = _emailCtrl.text.trim();
+    final pass = _passCtrl.text.trim();
+    final classSection = _classCtrl.text.trim().toUpperCase();
+
+    if (name.isEmpty || email.isEmpty || pass.isEmpty || classSection.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please fill in Name, Email, Class Section, and Passkey.'),
         ),
-        actions: [
-          IconButton(
-            tooltip: "Logout",
-            icon: const Icon(Icons.logout_rounded, color: Color(0xFF0288D1)),
-            onPressed: () {
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-              );
-            },
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
+      );
+      return;
+    }
+
+    MokitStore.instance.addTeacher(
+      name: name,
+      email: email,
+      password: pass,
+      classSection: classSection,
+    );
+
+    _nameCtrl.clear();
+    _emailCtrl.clear();
+    _classCtrl.clear();
+    _passCtrl.text = _generatePassword();
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Added $name ($classSection).')),
+    );
+  }
+
+  void _copyCredentials(TeacherAccount t) {
+    final text =
+        'MOKİT Classroom Login\nName: ${t.name}\nClass: ${t.classSection}\nEmail: ${t.email}\nPasskey: ${t.password}';
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Copied credentials for ${t.name}.')),
+    );
+  }
+
+  Future<void> _showEditDialog(TeacherAccount t) async {
+    final nameEdit = TextEditingController(text: t.name);
+    final emailEdit = TextEditingController(text: t.email);
+    final classEdit = TextEditingController(text: t.classSection);
+    final passEdit = TextEditingController(text: t.password);
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Teacher Account'),
+        content: SingleChildScrollView(
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(26),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.04),
-                      blurRadius: 15,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      "Register Lecturer & Assign Password",
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF1A3A3A),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    TextField(
-                      controller: _nameController,
-                      decoration: InputDecoration(
-                        labelText: "Lecturer Full Name",
-                        prefixIcon: const Icon(Icons.person_outline,
-                            color: Color(0xFF00897B)),
-                        filled: true,
-                        fillColor: const Color(0xFFF4F9F9),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _emailController,
-                      keyboardType: TextInputType.emailAddress,
-                      decoration: InputDecoration(
-                        labelText: "Lecturer Gmail (...@gmail.com)",
-                        prefixIcon: const Icon(Icons.email_outlined,
-                            color: Color(0xFF00897B)),
-                        filled: true,
-                        fillColor: const Color(0xFFF4F9F9),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _passwordController,
-                            decoration: InputDecoration(
-                              labelText: "Assigned Password",
-                              prefixIcon: const Icon(Icons.vpn_key_outlined,
-                                  color: Color(0xFF0288D1)),
-                              filled: true,
-                              fillColor: const Color(0xFFF4F9F9),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(16),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        ElevatedButton(
-                          onPressed: _generateRandomPassword,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFE1F5FE),
-                            foregroundColor: const Color(0xFF0288D1),
-                            elevation: 0,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 18),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                          ),
-                          child: const Text("Generate",
-                              style: TextStyle(fontWeight: FontWeight.bold)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    ElevatedButton.icon(
-                      onPressed: _registerLecturer,
-                      icon: const Icon(Icons.person_add_alt_1_rounded),
-                      label: const Text(
-                        "Add Lecturer & Distribute Access",
-                        style: TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.bold),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF00897B),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                      ),
-                    ),
-                  ],
+              TextField(
+                controller: nameEdit,
+                decoration: const InputDecoration(
+                  labelText: 'Full Name',
+                  prefixIcon: Icon(Icons.person_outline),
                 ),
               ),
-              const SizedBox(height: 24),
-              Text(
-                "Authorized Lecturers (${teachers.length})",
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF1A3A3A),
+              const SizedBox(height: 10),
+              TextField(
+                controller: emailEdit,
+                decoration: const InputDecoration(
+                  labelText: 'Email Address',
+                  prefixIcon: Icon(Icons.email_outlined),
                 ),
               ),
-              const SizedBox(height: 12),
-              ...teachers.map(
-                (t) => Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        backgroundColor: const Color(0xFFE0F2F1),
-                        foregroundColor: const Color(0xFF00695C),
-                        child: Text(t.name[0].toUpperCase()),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              t.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                                color: Color(0xFF1A3A3A),
-                              ),
-                            ),
-                            Text(
-                              t.email,
-                              style: TextStyle(
-                                  fontSize: 13, color: Colors.grey.shade600),
-                            ),
-                            const SizedBox(height: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFE1F5FE),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                "Password: ${t.password}",
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xFF0288D1),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: "Copy Credentials to Send",
-                        icon: const Icon(Icons.copy_rounded,
-                            color: Color(0xFF00897B)),
-                        onPressed: () => _copyCredentials(t),
-                      ),
-                    ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: classEdit,
+                textCapitalization: TextCapitalization.characters,
+                decoration: const InputDecoration(
+                  labelText: 'Class Section (e.g. 3-A, 4-A)',
+                  prefixIcon: Icon(Icons.meeting_room_outlined),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: passEdit,
+                decoration: InputDecoration(
+                  labelText: 'Passkey / Password',
+                  prefixIcon: const Icon(Icons.key_outlined),
+                  suffixIcon: IconButton(
+                    tooltip: 'Generate new passkey',
+                    icon: const Icon(Icons.refresh),
+                    onPressed: () => passEdit.text = _generatePassword(),
                   ),
                 ),
               ),
             ],
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kTeal),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Save Changes'),
+          ),
+        ],
+      ),
+    );
+
+    if (saved == true && mounted) {
+      if (nameEdit.text.trim().isEmpty ||
+          emailEdit.text.trim().isEmpty ||
+          classEdit.text.trim().isEmpty ||
+          passEdit.text.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('All fields are required.')),
+        );
+        return;
+      }
+      MokitStore.instance.updateTeacher(
+        id: t.id,
+        name: nameEdit.text,
+        email: emailEdit.text,
+        password: passEdit.text,
+        classSection: classEdit.text,
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Updated ${nameEdit.text.trim()} (Class ${classEdit.text.trim().toUpperCase()}).',
+          ),
+        ),
+      );
+    }
+
+    nameEdit.dispose();
+    emailEdit.dispose();
+    classEdit.dispose();
+    passEdit.dispose();
+  }
+
+  Future<void> _confirmDelete(TeacherAccount t) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Teacher Account?'),
+        content: Text(
+          'Are you sure you want to remove ${t.name} (Class ${t.classSection}) from MOKİT?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kDanger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      MokitStore.instance.deleteTeacher(t.id);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Deleted ${t.name}.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: MokitStore.instance,
+      builder: (context, _) {
+        final store = MokitStore.instance;
+        final unresolvedAlerts =
+            store.principalAlerts.where((a) => !a.resolved).toList();
+
+        return Scaffold(
+          appBar: AppBar(
+            backgroundColor: Colors.white,
+            title: const Text(
+              'Admin Portal (Principal)',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            actions: [
+              IconButton(
+                tooltip: 'Sign out',
+                icon: const Icon(Icons.logout),
+                onPressed: () {
+                  Navigator.pushReplacement(
+                    context,
+                    MaterialPageRoute(builder: (_) => const LoginScreen()),
+                  );
+                },
+              ),
+            ],
+          ),
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              // ---- Urgent Principal Alerts Section ----
+              if (store.principalAlerts.isNotEmpty) ...[
+                _buildAlertsCard(store, unresolvedAlerts.length),
+                const SizedBox(height: 16),
+              ],
+
+              // ---- Register New Teacher Card ----
+              Card(
+                color: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Register Lecturer & Assign Class',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _nameCtrl,
+                        decoration: InputDecoration(
+                          labelText: 'Lecturer Full Name',
+                          prefixIcon: const Icon(Icons.person_outline),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: _emailCtrl,
+                              keyboardType: TextInputType.emailAddress,
+                              decoration: InputDecoration(
+                                labelText: 'Email Address',
+                                prefixIcon: const Icon(Icons.email_outlined),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: _classCtrl,
+                              textCapitalization: TextCapitalization.characters,
+                              decoration: InputDecoration(
+                                labelText: 'Class (e.g. 4-A)',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _passCtrl,
+                              decoration: InputDecoration(
+                                labelText: 'Assigned Passkey',
+                                prefixIcon: const Icon(Icons.key_outlined),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            onPressed: () {
+                              setState(() {
+                                _passCtrl.text = _generatePassword();
+                              });
+                            },
+                            child: const Text('Generate'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 46,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(backgroundColor: kTeal),
+                          icon: const Icon(Icons.person_add_alt_1),
+                          label: const Text('Add Lecturer & Distribute Access'),
+                          onPressed: _registerTeacher,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // ---- Spike Statistics Table ----
+              Card(
+                color: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.bar_chart_rounded, color: kTeal),
+                          SizedBox(width: 8),
+                          Text(
+                            'Teacher Spike Statistics',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: DataTable(
+                          headingRowColor: WidgetStateProperty.all(
+                            kTeal.withValues(alpha: 0.08),
+                          ),
+                          columns: const [
+                            DataColumn(label: Text('Teacher')),
+                            DataColumn(label: Text('Class')),
+                            DataColumn(
+                              label: Text('Spikes\nHandled'),
+                              numeric: true,
+                            ),
+                            DataColumn(
+                              label: Text('Principal\nAlerts'),
+                              numeric: true,
+                            ),
+                          ],
+                          rows: [
+                            ...store.teachers.map(
+                              (t) => DataRow(
+                                cells: [
+                                  DataCell(Text(t.name)),
+                                  DataCell(
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: kSkyBlue.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        t.classSection,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          color: kSkyBlue,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  DataCell(Text('${t.spikesHandled}')),
+                                  DataCell(Text('${t.escalationsSent}')),
+                                ],
+                              ),
+                            ),
+                            DataRow(
+                              color: WidgetStateProperty.all(
+                                Colors.grey.shade100,
+                              ),
+                              cells: [
+                                const DataCell(
+                                  Text(
+                                    'Total',
+                                    style: TextStyle(fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                                DataCell(
+                                  Text(
+                                    '${store.teachers.length} classes',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                DataCell(
+                                  Text(
+                                    '${store.totalSpikesHandled}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                DataCell(
+                                  Text(
+                                    '${store.totalEscalations}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // ---- Authorized Lecturers List (Copy / Edit / Delete) ----
+              Text(
+                'Authorized Lecturers (${store.teachers.length})',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              ...store.teachers.map(
+                (t) => Card(
+                  color: Colors.white,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: kTeal.withValues(alpha: 0.14),
+                      child: Text(
+                        t.classSection,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: kTeal,
+                        ),
+                      ),
+                    ),
+                    title: Text(
+                      t.name,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      '${t.email}\nPasskey: ${t.password} • Spikes: ${t.spikesHandled}',
+                    ),
+                    isThreeLine: true,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Copy credentials',
+                          icon: const Icon(Icons.copy_rounded, color: kSkyBlue),
+                          onPressed: () => _copyCredentials(t),
+                        ),
+                        IconButton(
+                          tooltip: 'Edit account / class',
+                          icon: const Icon(Icons.edit_outlined, color: kTeal),
+                          onPressed: () => _showEditDialog(t),
+                        ),
+                        IconButton(
+                          tooltip: 'Delete account',
+                          icon: const Icon(Icons.delete_outline, color: kDanger),
+                          onPressed: () => _confirmDelete(t),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildAlertsCard(MokitStore store, int unresolvedCount) {
+    return Card(
+      color: unresolvedCount > 0 ? const Color(0xFFFFEBEE) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: unresolvedCount > 0 ? kDanger : Colors.grey.shade300,
+          width: unresolvedCount > 0 ? 1.5 : 1,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  color: unresolvedCount > 0 ? kDanger : Colors.grey,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    unresolvedCount > 0
+                        ? 'Urgent Assistance Requests ($unresolvedCount)'
+                        : 'Past Assistance Requests',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: unresolvedCount > 0 ? kDanger : Colors.black87,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ...store.principalAlerts.take(5).map(
+              (a) => Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Class ${a.classSection} • ${a.teacherName} (${_formatTime(a.timestamp)})',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            a.message,
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => store.toggleAlertResolved(a.id),
+                      child: Text(a.resolved ? 'Resolved' : 'Mark Done'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-// ============================================================================
-// 3. LECTURER / TEACHER MONITOR UI (ESP32 BLUETOOTH + VIBRATION + NOTIFICATION)
-// ============================================================================
-class ClassroomMonitorScreen extends StatefulWidget {
-  final AppUser teacher;
-  const ClassroomMonitorScreen({super.key, required this.teacher});
+// ---------------------------------------------------------------------------
+// 6. TEACHER DASHBOARD & ONGOING SESSION (WITH PRINCIPAL ESCALATION BUTTON)
+// ---------------------------------------------------------------------------
+
+class TeacherDashboardScreen extends StatefulWidget {
+  final String teacherId;
+  const TeacherDashboardScreen({super.key, required this.teacherId});
 
   @override
-  State<ClassroomMonitorScreen> createState() => _ClassroomMonitorScreenState();
+  State<TeacherDashboardScreen> createState() => _TeacherDashboardScreenState();
 }
 
-class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
-  // Session State
-  bool _isSessionActive = false;
-  int _selectedDurationMinutes = 40;
+class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
+  BluetoothConnection? _btConnection;
+  bool _btConnected = false;
+  bool _btConnecting = false;
+  String _btBuffer = '';
+
+  bool _sessionActive = false;
+  int _selectedMinutes = 40;
   int _remainingSeconds = 0;
   Timer? _sessionTimer;
 
-  // ESP32 Bluetooth Serial State
-  BluetoothConnection? _btConnection;
-  bool _isConnecting = false;
-  bool _isHardwareConnected = false;
-  String _connectedDeviceName = "MOKIT_Sensor";
-  String _serialBuffer = "";
+  double _thresholdDba = 70;
+  int _sessionSpikes = 0;
+  int? _lastPeakDba;
+  DateTime? _lastSpikeTime;
 
-  // Threshold & Log State
-  double _noiseThresholdDb = 70.0;
-  int _spikeCount = 0;
-  String _lastAlertTime = "No spikes recorded";
-
-  @override
-  void initState() {
-    super.initState();
-    _autoConnectToEsp32();
+  TeacherAccount? get _teacher {
+    final store = MokitStore.instance;
+    final i = store.teachers.indexWhere((t) => t.id == widget.teacherId);
+    return i == -1 ? null : store.teachers[i];
   }
 
   @override
@@ -696,728 +1152,464 @@ class _ClassroomMonitorScreenState extends State<ClassroomMonitorScreen> {
     super.dispose();
   }
 
-  Future<void> _autoConnectToEsp32() async {
-    if (_isConnecting) return;
-    setState(() => _isConnecting = true);
-
+  Future<void> _connectBluetooth() async {
+    if (_btConnecting) return;
+    setState(() => _btConnecting = true);
     try {
-      List<BluetoothDevice> bondedDevices =
-          await FlutterBluetoothSerial.instance.getBondedDevices();
-
-      BluetoothDevice? targetDevice;
-      for (var d in bondedDevices) {
-        final name = (d.name ?? "").toUpperCase();
-        if (name.contains("MOKIT") || name.contains("ESP32")) {
-          targetDevice = d;
-          break;
-        }
-      }
-
-      if (targetDevice != null) {
-        final connection =
-            await BluetoothConnection.toAddress(targetDevice.address);
-        setState(() {
-          _btConnection = connection;
-          _isHardwareConnected = true;
-          _connectedDeviceName = targetDevice!.name ?? "MOKIT_Sensor";
-        });
-
-        _sendThresholdToEsp32(_noiseThresholdDb.toInt());
-
-        connection.input?.listen((Uint8List data) {
-          _serialBuffer += utf8.decode(data, allowMalformed: true);
-          while (_serialBuffer.contains('\n')) {
-            final lineEnd = _serialBuffer.indexOf('\n');
-            final packet = _serialBuffer.substring(0, lineEnd).trim();
-            _serialBuffer = _serialBuffer.substring(lineEnd + 1);
-            if (packet.isNotEmpty) {
-              _handleIncomingPacket(packet);
-            }
-          }
-        }).onDone(() {
-          if (mounted) {
-            setState(() {
-              _isHardwareConnected = false;
-              _btConnection = null;
-            });
-          }
-        });
-      }
-    } catch (_) {
-      // Remains functional in offline/demo mode if ESP32 isn't paired yet
-    } finally {
-      if (mounted) {
-        setState(() => _isConnecting = false);
-      }
-    }
-  }
-
-  void _handleIncomingPacket(String packet) {
-    final upper = packet.toUpperCase();
-    double? dbVal;
-
-    if (upper.startsWith("SPIKE:")) {
-      dbVal = double.tryParse(upper.substring(6).trim());
-    } else if (upper.contains("ALERT") ||
-        upper.contains("HIGH") ||
-        upper.contains("SES")) {
-      dbVal = _noiseThresholdDb;
-    } else {
-      final numeric =
-          double.tryParse(upper.replaceAll(RegExp(r'[^0-9.]'), ''));
-      if (numeric != null && numeric >= _noiseThresholdDb) {
-        dbVal = numeric;
-      }
-    }
-
-    if (dbVal != null) {
-      _onNoiseSpikeDetected(dbVal);
-    }
-  }
-
-  void _sendThresholdToEsp32(int thresholdDb) {
-    if (_btConnection != null && _btConnection!.isConnected) {
-      _btConnection!.output.add(ascii.encode("TH:$thresholdDb\n"));
-    }
-  }
-
-  void _startSession(int minutes) {
-    _sessionTimer?.cancel();
-    setState(() {
-      _selectedDurationMinutes = minutes;
-      _remainingSeconds = minutes * 60;
-      _isSessionActive = true;
-      _spikeCount = 0;
-      _lastAlertTime = "Monitoring active...";
-    });
-
-    _sendThresholdToEsp32(_noiseThresholdDb.toInt());
-
-    _sessionTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (_remainingSeconds > 0) {
-        setState(() {
-          _remainingSeconds--;
-        });
-      } else {
-        _stopSession(completedNaturally: true);
-      }
-    });
-  }
-
-  void _stopSession({bool completedNaturally = false}) {
-    _sessionTimer?.cancel();
-    setState(() {
-      _isSessionActive = false;
-      _remainingSeconds = 0;
-    });
-
-    if (completedNaturally && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Class session ended. Notifications paused.'),
-          backgroundColor: const Color(0xFF0288D1),
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        ),
+      final bonded = await FlutterBluetoothSerial.instance.getBondedDevices();
+      final sensor = bonded.firstWhere(
+        (d) => (d.name ?? '').contains('MOKIT_Sensor'),
+        orElse: () => throw Exception('MOKIT_Sensor not paired in Android settings'),
       );
-    }
-  }
+      final conn = await BluetoothConnection.toAddress(sensor.address);
+      _btConnection = conn;
+      setState(() => _btConnected = true);
+      _sendThreshold(_thresholdDba.round());
 
-  Future<void> _onNoiseSpikeDetected(double measuredDb) async {
-    if (!_isSessionActive) return;
-
-    final hasVibrator = await Vibration.hasVibrator() ?? false;
-    if (hasVibrator) {
-      Vibration.vibrate(pattern: [0, 350, 150, 350]);
-    } else {
-      await HapticFeedback.heavyImpact();
-    }
-
-    const AndroidNotificationDetails androidDetails =
-        AndroidNotificationDetails(
-      'mokit_silent_alerts',
-      'MOKİT Silent Noise Alerts',
-      channelDescription:
-          'Silently vibrates and alerts the teacher when classroom noise exceeds the threshold',
-      importance: Importance.high,
-      priority: Priority.high,
-      playSound: false,
-      enableVibration: true,
-    );
-
-    const NotificationDetails notificationDetails =
-        NotificationDetails(android: androidDetails);
-
-    await flutterLocalNotificationsPlugin.show(
-      DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      'MOKİT Noise Threshold Exceeded (${measuredDb.toStringAsFixed(0)} dBA)',
-      'Classroom noise level rose above your configured limit.',
-      notificationDetails,
-    );
-
-    final now = TimeOfDay.now();
-    final formattedTime =
-        "${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}";
-
-    if (mounted) {
-      setState(() {
-        _spikeCount++;
-        _lastAlertTime =
-            "Peak spike (${measuredDb.toStringAsFixed(0)} dBA) at $formattedTime";
-      });
-    }
-  }
-
-  void _showDurationSelector() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (context) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 44,
-                  height: 5,
-                  margin: const EdgeInsets.only(bottom: 20),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade300,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const Text(
-                "Select Lesson Duration",
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF1A3A3A),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                "Silent vibration alerts stay active during this session.",
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-              ),
-              const SizedBox(height: 22),
-              Row(
-                children: [
-                  Expanded(child: _buildPresetButton(30)),
-                  const SizedBox(width: 12),
-                  Expanded(child: _buildPresetButton(40)),
-                  const SizedBox(width: 12),
-                  Expanded(child: _buildPresetButton(50)),
-                ],
-              ),
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: () {
-                  Navigator.pop(context);
-                  _showCustomTimeDialog();
-                },
-                icon: const Icon(Icons.dialpad_rounded, size: 20),
-                label: const Text(
-                  "Enter custom time interval",
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF0288D1),
-                  side: const BorderSide(color: Color(0xFF0288D1), width: 1.5),
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                ),
-              ),
-            ],
-          ),
+      conn.input?.listen(
+        (Uint8List data) {
+          _btBuffer += utf8.decode(data, allowMalformed: true);
+          while (_btBuffer.contains('\n')) {
+            final idx = _btBuffer.indexOf('\n');
+            final line = _btBuffer.substring(0, idx).trim();
+            _btBuffer = _btBuffer.substring(idx + 1);
+            _handleIncomingPacket(line);
+          }
+        },
+        onDone: () {
+          if (mounted) setState(() => _btConnected = false);
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Bluetooth: $e')),
         );
-      },
-    );
+      }
+    } finally {
+      if (mounted) setState(() => _btConnecting = false);
+    }
   }
 
-  Widget _buildPresetButton(int minutes) {
-    return ElevatedButton(
-      onPressed: () {
-        Navigator.pop(context);
-        _startSession(minutes);
-      },
-      style: ElevatedButton.styleFrom(
-        backgroundColor: const Color(0xFFE0F2F1),
-        foregroundColor: const Color(0xFF00695C),
-        elevation: 0,
-        padding: const EdgeInsets.symmetric(vertical: 18),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-        ),
-      ),
-      child: Column(
-        children: [
-          Text(
-            "$minutes",
-            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+  void _sendThreshold(int dba) {
+    if (_btConnected && _btConnection != null) {
+      _btConnection!.output.add(utf8.encode('TH:$dba\n'));
+    }
+  }
+
+  void _handleIncomingPacket(String line) {
+    if (!_sessionActive || line.isEmpty) return;
+    final digits = RegExp(r'\d+').firstMatch(line)?.group(0);
+    final dba = int.tryParse(digits ?? '') ?? 74;
+    if (dba >= _thresholdDba.round()) {
+      _onSpikeDetected(dba);
+    }
+  }
+
+  void _onSpikeDetected(int dba) {
+    final teacher = _teacher;
+    if (teacher != null) {
+      MokitStore.instance.recordSpike(teacher.id);
+    }
+    setState(() {
+      _sessionSpikes += 1;
+      _lastPeakDba = dba;
+      _lastSpikeTime = DateTime.now();
+    });
+    triggerTeacherSilentSpikeNotification(dba);
+  }
+
+  void _startSession() {
+    setState(() {
+      _sessionActive = true;
+      _sessionSpikes = 0;
+      _lastPeakDba = null;
+      _lastSpikeTime = null;
+      _remainingSeconds = _selectedMinutes * 60;
+    });
+    _sessionTimer?.cancel();
+    _sessionTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_remainingSeconds <= 1) {
+        timer.cancel();
+        if (mounted) setState(() => _sessionActive = false);
+      } else if (mounted) {
+        setState(() => _remainingSeconds -= 1);
+      }
+    });
+  }
+
+  void _endSession() {
+    _sessionTimer?.cancel();
+    setState(() => _sessionActive = false);
+  }
+
+  Future<void> _editOwnClassSection() async {
+    final teacher = _teacher;
+    if (teacher == null) return;
+    final ctrl = TextEditingController(text: teacher.classSection);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Update Current Class Section'),
+        content: TextField(
+          controller: ctrl,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(
+            labelText: 'Class Section (e.g. 3-A, 4-A)',
+            prefixIcon: Icon(Icons.meeting_room_outlined),
           ),
-          const Text(
-            "minutes",
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kTeal),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Update'),
           ),
         ],
       ),
     );
+    if (saved == true && ctrl.text.trim().isNotEmpty && mounted) {
+      MokitStore.instance.updateClassSection(teacher.id, ctrl.text);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Class updated to ${ctrl.text.trim().toUpperCase()}.'),
+        ),
+      );
+    }
+    ctrl.dispose();
   }
 
-  void _showCustomTimeDialog() {
-    String customInput = "";
+  Future<void> _alertPrincipalNow() async {
+    final teacher = _teacher;
+    if (teacher == null) return;
 
-    showDialog(
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            void appendDigit(String digit) {
-              if (customInput.length < 3) {
-                setDialogState(() {
-                  customInput += digit;
-                });
-              }
-            }
-
-            void backspace() {
-              if (customInput.isNotEmpty) {
-                setDialogState(() {
-                  customInput =
-                      customInput.substring(0, customInput.length - 1);
-                });
-              }
-            }
-
-            Widget buildKey(String label, {VoidCallback? onTap}) {
-              return Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: onTap ?? () => appendDigit(label),
-                    child: Container(
-                      height: 48,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF4F9F9),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: label == 'DEL'
-                          ? const Icon(Icons.backspace_outlined,
-                              size: 20, color: Color(0xFF0288D1))
-                          : Text(
-                              label,
-                              style: const TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFF1A3A3A),
-                              ),
-                            ),
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            return AlertDialog(
-              backgroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(26),
-              ),
-              title: const Text(
-                "Custom Time Interval",
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF1A3A3A),
-                ),
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE0F2F1),
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: Text(
-                      customInput.isEmpty ? "0 min" : "$customInput min",
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF00695C),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(children: [
-                    buildKey("1"),
-                    buildKey("2"),
-                    buildKey("3"),
-                  ]),
-                  Row(children: [
-                    buildKey("4"),
-                    buildKey("5"),
-                    buildKey("6"),
-                  ]),
-                  Row(children: [
-                    buildKey("7"),
-                    buildKey("8"),
-                    buildKey("9"),
-                  ]),
-                  Row(children: [
-                    const Expanded(child: SizedBox()),
-                    buildKey("0"),
-                    buildKey("DEL", onTap: backspace),
-                  ]),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text("Cancel",
-                      style: TextStyle(color: Colors.grey)),
-                ),
-                ElevatedButton(
-                  onPressed: () {
-                    final val = int.tryParse(customInput);
-                    if (val != null && val > 0) {
-                      Navigator.pop(context);
-                      _startSession(val);
-                    }
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF00897B),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  child: const Text("Start Session"),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (ctx) => AlertDialog(
+        title: const Text('Alert School Principal?'),
+        content: Text(
+          'This will immediately send the following notification for Class ${teacher.classSection}:\n\n'
+          '"There is a sound spike for sensitive children, immediately take the children out of the ${teacher.classSection} class"',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kDanger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Send Urgent Alert'),
+          ),
+        ],
+      ),
     );
+
+    if (confirmed == true && mounted) {
+      final alert = MokitStore.instance.sendPrincipalAlert(
+        teacher: teacher,
+        peakDba: _lastPeakDba ?? _thresholdDba.round(),
+      );
+      await triggerPrincipalEscalationNotification(
+        teacher.classSection,
+        alert.message,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: kDanger,
+            content: Text(
+              'Principal notified for Class ${teacher.classSection}.',
+            ),
+          ),
+        );
+      }
+    }
   }
 
-  String _formatRemainingTime(int totalSeconds) {
-    final minutes = (totalSeconds ~/ 60).toString().padLeft(2, '0');
-    final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
-    return "$minutes:$seconds";
+  String _formatCountdown(int totalSeconds) {
+    final m = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "MOKİT Classroom",
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 18,
-                color: Color(0xFF1A3A3A),
+    return AnimatedBuilder(
+      animation: MokitStore.instance,
+      builder: (context, _) {
+        final teacher = _teacher;
+        if (teacher == null) {
+          return const LoginScreen();
+        }
+
+        return Scaffold(
+          appBar: AppBar(
+            backgroundColor: Colors.white,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'MOKİT Classroom',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                ),
+                Text(
+                  '${teacher.name} • Class ${teacher.classSection}',
+                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+              ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: 'Change class section',
+                icon: const Icon(Icons.edit_location_alt_outlined, color: kTeal),
+                onPressed: _editOwnClassSection,
               ),
-            ),
-            Text(
-              "Welcome, ${widget.teacher.name}",
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: "Logout",
-            icon: const Icon(Icons.logout_rounded, color: Color(0xFF0288D1)),
-            onPressed: () {
-              _sessionTimer?.cancel();
-              _btConnection?.dispose();
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-              );
-            },
+              IconButton(
+                tooltip: 'Sign out',
+                icon: const Icon(Icons.logout),
+                onPressed: () {
+                  _sessionTimer?.cancel();
+                  Navigator.pushReplacement(
+                    context,
+                    MaterialPageRoute(builder: (_) => const LoginScreen()),
+                  );
+                },
+              ),
+            ],
           ),
-        ],
-      ),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          body: ListView(
+            padding: const EdgeInsets.all(16),
             children: [
+              // Bluetooth Status Pill
               Center(
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(30),
-                  onTap: _isHardwareConnected ? null : _autoConnectToEsp32,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: _isHardwareConnected
-                          ? const Color(0xFFE0F2F1)
-                          : const Color(0xFFFFF3E0),
-                      borderRadius: BorderRadius.circular(30),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _isHardwareConnected
-                              ? Icons.bluetooth_connected_rounded
-                              : Icons.bluetooth_searching_rounded,
-                          size: 16,
-                          color: _isHardwareConnected
-                              ? const Color(0xFF00897B)
-                              : Colors.orange.shade800,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          _isHardwareConnected
-                              ? "Connected: $_connectedDeviceName"
-                              : (_isConnecting
-                                  ? "Connecting to ESP32..."
-                                  : "ESP32 Not Paired (Tap to Retry)"),
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: _isHardwareConnected
-                                ? const Color(0xFF00695C)
-                                : Colors.orange.shade800,
-                          ),
-                        ),
-                      ],
+                child: ActionChip(
+                  avatar: Icon(
+                    Icons.bluetooth,
+                    color: _btConnected ? kTeal : Colors.black54,
+                  ),
+                  backgroundColor: _btConnected
+                      ? kTeal.withValues(alpha: 0.14)
+                      : Colors.grey.shade200,
+                  label: Text(
+                    _btConnected
+                        ? 'Connected: MOKIT_Sensor'
+                        : (_btConnecting
+                            ? 'Connecting...'
+                            : 'Tap to Connect MOKIT_Sensor'),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: _btConnected ? kTeal : Colors.black87,
                     ),
                   ),
+                  onPressed: _connectBluetooth,
                 ),
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 16),
+
+              // Main Status / Countdown Banner
               Container(
-                padding: const EdgeInsets.all(26),
+                padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
                 decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: _isSessionActive
-                        ? [const Color(0xFF00897B), const Color(0xFF0288D1)]
-                        : [Colors.white, const Color(0xFFEBF5F5)],
+                  gradient: const LinearGradient(
+                    colors: [kTeal, kSkyBlue],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
-                  borderRadius: BorderRadius.circular(28),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF00897B).withOpacity(0.12),
-                      blurRadius: 20,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
+                  borderRadius: BorderRadius.circular(24),
                 ),
                 child: Column(
                   children: [
                     Icon(
-                      _isSessionActive
+                      _sessionActive
                           ? Icons.vibration_rounded
-                          : Icons.notifications_paused_rounded,
-                      size: 44,
-                      color: _isSessionActive
-                          ? Colors.white
-                          : const Color(0xFF0288D1),
+                          : Icons.notifications_paused_outlined,
+                      color: Colors.white,
+                      size: 38,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     Text(
-                      _isSessionActive
-                          ? "Silent Alerts Active"
-                          : "Notifications Paused",
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: _isSessionActive
-                            ? Colors.white
-                            : const Color(0xFF1A3A3A),
+                      _sessionActive
+                          ? 'Silent Alerts Active (Class ${teacher.classSection})'
+                          : 'Notifications Paused',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    if (_isSessionActive) ...[
+                    if (_sessionActive) ...[
+                      const SizedBox(height: 8),
                       Text(
-                        _formatRemainingTime(_remainingSeconds),
+                        _formatCountdown(_remainingSeconds),
                         style: const TextStyle(
-                          fontSize: 44,
-                          fontWeight: FontWeight.w800,
                           color: Colors.white,
-                          letterSpacing: 1.5,
+                          fontSize: 44,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
                       Text(
-                        "remaining of $_selectedDurationMinutes min session",
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.white.withOpacity(0.9),
-                        ),
-                      ),
-                    ] else ...[
-                      Text(
-                        "Tap Start Session when class begins to receive discreet noise spike vibrations.",
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: Colors.grey.shade600,
-                          height: 1.4,
-                        ),
+                        'remaining of $_selectedMinutes min session',
+                        style: const TextStyle(color: Colors.white70),
                       ),
                     ],
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.03),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
+              const SizedBox(height: 16),
+
+              // Sensitivity Slider Card
+              Card(
+                color: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          "Alert Sensitivity",
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF1A3A3A),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFE1F5FE),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            "> ${_noiseThresholdDb.toInt()} dBA",
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF0288D1),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Slider(
-                      value: _noiseThresholdDb,
-                      min: 60,
-                      max: 85,
-                      divisions: 5,
-                      activeColor: const Color(0xFF00897B),
-                      inactiveColor: const Color(0xFFE0F2F1),
-                      onChanged: (val) {
-                        setState(() {
-                          _noiseThresholdDb = val;
-                        });
-                        _sendThresholdToEsp32(val.toInt());
-                      },
-                    ),
-                    const Divider(height: 18),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _lastAlertTime,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Alert Sensitivity',
                             style: TextStyle(
-                              fontSize: 13,
-                              color: Colors.grey.shade600,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
                             ),
                           ),
-                        ),
-                        Text(
-                          "Spikes: $_spikeCount",
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF00897B),
+                          Chip(
+                            label: Text(
+                              '> ${_thresholdDba.round()} dBA',
+                              style: const TextStyle(
+                                color: kSkyBlue,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            backgroundColor: kSkyBlue.withValues(alpha: 0.12),
+                            side: BorderSide.none,
                           ),
+                        ],
+                      ),
+                      Slider(
+                        min: 60,
+                        max: 85,
+                        divisions: 5,
+                        value: _thresholdDba,
+                        activeColor: kTeal,
+                        onChanged: (v) {
+                          setState(() => _thresholdDba = v);
+                          _sendThreshold(v.round());
+                        },
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            _lastPeakDba != null && _lastSpikeTime != null
+                                ? 'Peak spike ($_lastPeakDba dBA) at ${_formatTime(_lastSpikeTime!)}'
+                                : 'No spikes yet in this session',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: Colors.black54,
+                            ),
+                          ),
+                          Text(
+                            'Spikes: $_sessionSpikes',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: kTeal,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              if (!_sessionActive) ...[
+                // Duration selector
+                const Text(
+                  'Select Lesson Duration',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  children: [30, 40, 50]
+                      .map(
+                        (m) => ChoiceChip(
+                          label: Text('$m min'),
+                          selected: _selectedMinutes == m,
+                          onSelected: (_) => setState(() => _selectedMinutes = m),
                         ),
-                      ],
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: 50,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: kTeal),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: const Text('Start Session'),
+                    onPressed: _startSession,
+                  ),
+                ),
+              ] else ...[
+                // Test silent vibration button
+                TextButton.icon(
+                  icon: const Icon(Icons.vibration, color: kSkyBlue),
+                  label: const Text('Test Silent Vibration & Notification (74 dBA)'),
+                  onPressed: () => _onSpikeDetected(74),
+                ),
+                const SizedBox(height: 10),
+
+                // ---- URGENT: ALERT PRINCIPAL BUTTON ----
+                SizedBox(
+                  height: 54,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kDanger,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
-                  ],
-                ),
-              ),
-              const Spacer(),
-              if (_isSessionActive)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: TextButton.icon(
-                    onPressed: () => _onNoiseSpikeDetected(74.0),
-                    icon: const Icon(Icons.vibration, size: 18),
-                    label: const Text("Test Vibration & Notification (74 dBA)"),
-                    style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xFF0288D1),
+                    icon: const Icon(Icons.sos_rounded),
+                    label: Text(
+                      'Alert Principal — Need Help (Class ${teacher.classSection})',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
+                    onPressed: _alertPrincipalNow,
                   ),
                 ),
-              ElevatedButton(
-                onPressed: _isSessionActive
-                    ? () => _stopSession()
-                    : _showDurationSelector,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _isSessionActive
-                      ? const Color(0xFFE57373)
-                      : const Color(0xFF00897B),
-                  foregroundColor: Colors.white,
-                  elevation: 2,
-                  padding: const EdgeInsets.symmetric(vertical: 18),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(22),
+                const SizedBox(height: 12),
+
+                // End Session Button
+                SizedBox(
+                  height: 48,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.black87,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: _endSession,
+                    child: const Text('End Session'),
                   ),
                 ),
-                child: Text(
-                  _isSessionActive ? "End Session" : "Start Session",
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
+              ],
             ],
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
