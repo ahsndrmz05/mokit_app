@@ -91,7 +91,6 @@ Sudden acoustic spikes in classrooms ($>70\text{ dBA}$) can trigger acute sensor
 | Notification Shade (Dual-Tier Alerts) | Teacher Spike Statistics |
 | :---: | :---: |
 | <img src="screenshots/Notifications.jpg" width="260" alt="OS Notification Shade Alerts" /> | <img src="screenshots/Spike_statistics.jpg" width="260" alt="Teacher Spike Statistics Table" /> |
-```[cite: 59, 60, 61, 62, 63, 64, 65, 66, 68]
 ---
 
 ## 4. Demo Credentials (For Live Testing)
