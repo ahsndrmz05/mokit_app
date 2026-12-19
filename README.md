@@ -59,15 +59,39 @@ Sudden acoustic spikes in classrooms ($>70\text{ dBA}$) can trigger acute sensor
 | <img src="screenshots/Create_new_teacher_account.jpg" width="240"/> | <img src="screenshots/New_teacher_assigned.jpg" width="240"/> |
 
 ### Teacher Monitor & Session Timer Workflow
-| Permission Prompt | Teacher Dashboard | Lesson Duration Selector | Custom Keypad (35 min) |
-| :---: | :---: | :---: | :---: |
-| <img src="screenshots/Allow_to_send_notification.jpg" width="200"/> | <img src="screenshots/Teacher_dashboard.jpg" width="200"/> | <img src="screenshots/Lesson_duration_selection.jpg" width="200"/> | <img src="screenshots/Custom_time_interval_35min.jpg" width="200"/> |
+| Permission Prompt | Teacher Dashboard |
+| :---: | :---: |
+| <img src="screenshots/Allow_to_send_notification.jpg" width="200"/> | <img src="screenshots/Teacher_dashboard.jpg" width="200"/> |
 
 ### Active Monitoring & Silent Spike Alerts
 | Active Countdown Session | Silent Push Notification (> dBA) | Spike Counter & Timestamp Log |
 | :---: | :---: | :---: |
 | <img src="screenshots/Session_screen.jpg" width="220"/> | <img src="screenshots/Notification_overlimit_dBA.jpg" width="220"/> | <img src="screenshots/Session_last_spike_timestamp.jpg" width="220"/> |
 
+### Class Section & Updated Session
+
+| Update Class Section | Updated Session Page |
+| :---: | :---: |
+| <img src="screenshots/Teacher_update_section.jpg" width="260" alt="Update Current Class Section Dialog" /> | <img src="screenshots/Updated_Session_page.jpg" width="260" alt="Updated Active Session Screen" /> |
+
+### Principal Escalation (SOS)
+
+| Confirm Urgent Alert | Principal Notified |
+| :---: | :---: |
+| <img src="screenshots/Notify_principle.jpg" width="260" alt="Alert School Principal Confirmation Dialog" /> | <img src="screenshots/Principle_notified.jpg" width="260" alt="Principal Notified Confirmation Banner" /> |
+
+### Admin Assistance Requests
+
+| Urgent Assistance Request | Resolved Request |
+| :---: | :---: |
+| <img src="screenshots/Immediate_request.jpg" width="260" alt="Admin Portal Urgent Assistance Requests" /> | <img src="screenshots/Resolved_immediate_request.jpg" width="260" alt="Admin Portal Resolved Assistance Request" /> |
+
+### Notifications & Spike Statistics
+
+| Notification Shade (Dual-Tier Alerts) | Teacher Spike Statistics |
+| :---: | :---: |
+| <img src="screenshots/Notifications.jpg" width="260" alt="OS Notification Shade Alerts" /> | <img src="screenshots/Spike_statistics.jpg" width="260" alt="Teacher Spike Statistics Table" /> |
+```[cite: 59, 60, 61, 62, 63, 64, 65, 66, 68]
 ---
 
 ## 4. Demo Credentials (For Live Testing)
